@@ -70,11 +70,11 @@ if __name__ == "__main__":
         ctypes.POINTER(ctypes.c_int), # avg_duration_cluster
         ctypes.c_bool) # verbose
     
-    dataset_file = "deep-image-96-angular.hdf5" #"gist-960-euclidean.hdf5" #"fashion-mnist-784-euclidean.hdf5" nytimes-256-angular.hdf5 290000 deep-image-96-angular.hdf5
+    dataset_file = "fashion-mnist-784-euclidean.hdf5" #"gist-960-euclidean.hdf5" #"fashion-mnist-784-euclidean.hdf5" nytimes-256-angular.hdf5 290000 deep-image-96-angular.hdf5
     dataset_label = pathlib.Path(dataset_file).stem
     dataset_filter_attribute_range = [i for i in range(32)]
-    n_input_vecs = 9990000 #1_000_000 #999994 # 9990000 deep # 60k mnist
-    results_file_name = results_dir / (f"{dataset_label}-{n_input_vecs}-{todays_time}-ablation.json")
+    n_input_vecs = 60000 #1_000_000 #999994 # 9990000 deep # 60k mnist
+    results_file_name = results_dir / (f"{dataset_label}-{n_input_vecs}-{todays_time}.json")
     index_param_sets = [
         {
         "dataset_filter_attributes": np.array(dataset_filter_attribute_range, dtype=np.int32),
@@ -145,7 +145,7 @@ if __name__ == "__main__":
             "rank": 32,
             "train_size": 5,
             "a0_selectivity": selectivity,
-            "euclidean": False,
+            "euclidean": "euclidean" in dataset_file,
             "dataset_file": dataset_file,
             "log_on": True
         }

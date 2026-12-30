@@ -106,14 +106,12 @@ class Lorann : public LorannBase {
     const float principal_axis = transformed_query[0];
     transformed_query[0] = 0; /* the first component is treated separately in fp32 precision */
 
-    /* quantize the transformed query vector */
+    /* quantize the transformed query vector (used only for coarse cluster selection) */
     VectorInt8 quantized_query(_global_dim);
-    VectorInt8 quantized_query_doubled(_max_rank - 1);
     const float quantization_factor =
         quant_query.quantize_vector(transformed_query.data(), _global_dim, quantized_query.data());
 
     const float compensation = quantized_query.cast<float>().sum();
-    const float compensation_data = compensation * quant_data.compensation_factor;
     const float compensation_query = compensation * quant_query.compensation_factor;
     // std::vector<int> I(clusters_to_search);
 
@@ -136,19 +134,6 @@ class Lorann : public LorannBase {
     if (allocate_pts <= 0) allocate_pts = 1;
     ColVector all_distances(allocate_pts);
     ColVectorInt all_idxs(allocate_pts); // all_idxs contains the original indexes of all resultant datapoints from the query
-    ColVector tmp(_max_rank);
-    // Pre-allocate reusable buffers for the B gather step to avoid per-cluster heap allocations
-    int B_rows_prealloc = 0;
-    if (use_attr_indexing) {
-      for (int ci = 0; ci < n_clusters; ++ci) {
-        if (_cluster_sizes[ci] > 0) { B_rows_prealloc = _B[ci].rows(); break; }
-      }
-    }
-    const int max_cluster_sz = _cluster_sizes.maxCoeff();
-    std::vector<uint8_t> B_reduced_buf(
-        (use_attr_indexing && B_rows_prealloc > 0) ? (size_t)B_rows_prealloc * max_cluster_sz : 0);
-    Vector correction_reduced(
-        (use_attr_indexing && max_cluster_sz > 0) ? 2 * max_cluster_sz : 0);
 
     int current_cumulative_size = 0;
     int total_smallest_idx_sizes = 0; // temporary, remove
@@ -327,54 +312,25 @@ class Lorann : public LorannBase {
       cumulative_found_points += n_filtered_cluster_datapoints;
       // std::cout << "cumulative_found_points: " << cumulative_found_points << std::endl;
       if ((use_attr_indexing && n_filtered_cluster_datapoints == 0)) continue;
-      const ColMatrixUInt8 &A = _A[cluster];
-      const ColMatrixUInt8 &B = _B[cluster];
-      const Vector &A_correction = _A_corrections[cluster];
-      const Vector &B_correction = _B_corrections[cluster];
       auto start_matvec = std::chrono::high_resolution_clock::now();
-      /* compute s = q^T A */
-      quant_data.quantized_matvec_product_A(A, quantized_query, A_correction, quantization_factor,
-                                            principal_axis, compensation_data, tmp.data());
-      
-      const float principal_axis_tmp = tmp[0];
-
-      const float tmpfact = quant_query.quantize_vector(tmp.data() + 1, _max_rank - 1,
-                                                        quantized_query_doubled.data());
-      const float compensation_tmp =
-          quantized_query_doubled.cast<float>().sum() * quant_data.compensation_factor;
-      
+      /* ABLATION: no reduced-rank regression. Compute exact (unreduced) distances directly
+       * against the original data, using the same scaled_query convention (scaled_query =
+       * -2*data for euclidean, -data for inner product) so that the downstream cluster-norm
+       * addition and final re-ranking/selection code (unchanged) still produce correct results. */
+      const std::vector<int>& this_cluster = _cluster_map[cluster];
       if (use_attr_indexing) {
         const auto& idxs = *cluster_attribute_data_idxs_ptr;
-        const int rows = B.rows();
-        const int new_cols = idxs.size();
-        // Gather selected columns into the pre-allocated contiguous buffer
-        Eigen::Map<ColMatrixUInt8> B_reduced(B_reduced_buf.data(), rows, new_cols);
-        const size_t col_bytes = rows * sizeof(uint8_t);
-        for (int i = 0; i < new_cols; ++i) {
-          int idx = idxs[i];
-          correction_reduced[i] = B_correction[idx];             // scale
-          correction_reduced[i + new_cols] = B_correction[idx + B.cols()];  // fix
-          std::memcpy(
-              B_reduced_buf.data() + i * rows,
-              B.data() + idx * rows,
-              col_bytes
-          );
+        for (int j = 0; j < n_filtered_cluster_datapoints; ++j) {
+          const int point_idx = this_cluster[idxs[j]];
+          all_distances[current_cumulative_size + j] =
+              dot_product(scaled_query.data(), _data + (size_t)point_idx * _dim, _dim);
         }
-        /* compute r = s^T B */
-        quant_data.quantized_matvec_product_B(B_reduced, quantized_query_doubled,
-                                              correction_reduced.head(2 * new_cols), tmpfact,
-                                                    principal_axis_tmp, compensation_tmp,
-                                                    &all_distances[current_cumulative_size]);
-        
-        
-        // quant_data.quantized_matvec_product_B_filter(B, quantized_query_doubled, cluster_attribute_data_idxs_ptr, B_correction, tmpfact,
-        //                                             principal_axis_tmp, compensation_tmp,
-        //                                             &all_distances[current_cumulative_size], verbose);
-        
       } else {
-        quant_data.quantized_matvec_product_B(B, quantized_query_doubled, B_correction, tmpfact,
-                                                    principal_axis_tmp, compensation_tmp,
-                                                    &all_distances[current_cumulative_size]);
+        for (int j = 0; j < sz; ++j) {
+          const int point_idx = this_cluster[j];
+          all_distances[current_cumulative_size + j] =
+              dot_product(scaled_query.data(), _data + (size_t)point_idx * _dim, _dim);
+        }
       }
       auto stop_matvec = std::chrono::high_resolution_clock::now();
       auto duration_matvec = std::chrono::duration_cast<std::chrono::nanoseconds>(stop_matvec - start_matvec);
@@ -637,15 +593,14 @@ class Lorann : public LorannBase {
 
     _centroid_correction(Eigen::seqN(_n_clusters, _n_clusters)) = centroid_fix;
 
-    _A.resize(_n_clusters);
-    _B.resize(_n_clusters);
-    _A_corrections.resize(_n_clusters);
-    _B_corrections.resize(_n_clusters);
-
     if (_euclidean) {
       _cluster_norms.resize(_n_clusters);
     }
 
+    /* ABLATION: no reduced-rank regression. Candidate distances are computed directly against
+     * the original data at query time (see search()), so no per-cluster A/B parameter matrices
+     * need to be fitted or quantized here. Clustering (above) and per-cluster data norms (below)
+     * are unrelated to RRR and are kept identical to the non-ablated index. */
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(num_threads)
 #endif
@@ -655,59 +610,6 @@ class Lorann : public LorannBase {
       if (_euclidean) {
         _cluster_norms[i] = _data_norms(_cluster_map[i]);
       }
-
-      RowMatrix pts = train_mat(_cluster_map[i], Eigen::placeholders::all);
-      RowMatrix Q;
-
-      if (cluster_train_map[i].size() >= _cluster_map[i].size()) {
-        Q = query_mat(cluster_train_map[i], Eigen::placeholders::all);
-      } else {
-        Q = pts;
-      }
-
-      /* compute reduced-rank regression solution */
-      Eigen::MatrixXf beta_hat, Y_hat;
-      if (approximate) {
-        beta_hat = (pts * _global_transform).transpose();
-        Y_hat = (Q * _global_transform) * beta_hat;
-      } else {
-        Eigen::MatrixXf X = Q * _global_transform;
-        beta_hat = X.colPivHouseholderQr().solve(Q * pts.transpose());
-        Y_hat = X * beta_hat;
-      }
-      Eigen::MatrixXf V = compute_V(Y_hat, _max_rank, approximate);
-
-      /* randomly rotate the matrix V */
-      Eigen::MatrixXf sub_rot_mat = generate_rotation_matrix(V.cols() - 1);
-      Eigen::MatrixXf rot_mat = Eigen::MatrixXf::Zero(V.cols(), V.cols());
-      rot_mat(0, 0) = 1;
-      rot_mat.block(1, 1, V.cols() - 1, V.cols() - 1) = sub_rot_mat;
-      Eigen::MatrixXf V_rotated = V * rot_mat;
-
-      ColMatrix A = beta_hat * V_rotated;
-      ColMatrix B = V_rotated.transpose();
-
-      /* quantize the A and B matrices */
-      ColMatrixUInt8 A_quantized(A.rows() / quant_data.div_factor, A.cols());
-      ColMatrixUInt8 B_quantized((B.rows() - 1) / quant_data.div_factor, B.cols());
-      Vector A_correction(A.cols() * 2);
-      Vector B_correction(B.cols() * 2);
-
-      Vector A_fix = A.row(0);
-      A.row(0).array() *= 0;
-      Vector B_fix = B.row(0);
-
-      A_correction(Eigen::seqN(A.cols(), A.cols())) = A_fix;
-      B_correction(Eigen::seqN(B.cols(), B.cols())) = B_fix;
-
-      quant_data.quantize_matrix_A_unsigned(A, A_quantized.data(), A_correction.data());
-      quant_data.quantize_matrix_B_unsigned(B, B_quantized.data(), B_correction.data());
-
-      _A[i] = A_quantized;
-      _B[i] = B_quantized;
-
-      _A_corrections[i] = A_correction;
-      _B_corrections[i] = B_correction;
     }
 
     _cluster_sizes = Eigen::VectorXi(_n_clusters);
@@ -762,13 +664,13 @@ class Lorann : public LorannBase {
   template <class Archive>
   void save(Archive &ar) const {
     ar(cereal::base_class<LorannBase>(this), _global_transform, _centroids_quantized,
-       _centroid_correction, _A, _B, _A_corrections, _B_corrections, _cluster_norms);
+       _centroid_correction, _cluster_norms);
   }
 
   template <class Archive>
   void load(Archive &ar) {
     ar(cereal::base_class<LorannBase>(this), _global_transform, _centroids_quantized,
-       _centroid_correction, _A, _B, _A_corrections, _B_corrections, _cluster_norms);
+       _centroid_correction, _cluster_norms);
   }
 
   DataQuantizer quant_data;
@@ -778,10 +680,6 @@ class Lorann : public LorannBase {
   ColMatrixUInt8 _centroids_quantized;
   Vector _centroid_correction;
 
-  std::vector<ColMatrixUInt8> _A;
-  std::vector<ColMatrixUInt8> _B;
-  std::vector<Vector> _A_corrections;
-  std::vector<Vector> _B_corrections;
   std::vector<Vector> _cluster_norms;
 };
 

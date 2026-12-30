@@ -24,7 +24,7 @@ log_axis = 'y'
 show_exact_lines = True
 save_figures = False
 # Set this to a filename inside results/ to override the automatic latest-file selection.
-results_filename_override = "nytimes-256-angular-290000-2026-07-02 17:28:38.json"
+results_filename_override = "deep-image-96-angular-9990000-2026-07-03 18:50:15-noneuclidean.json"
 
 repo_root = Path(__file__).resolve().parents[2]
 results_dir = repo_root / "results"
@@ -149,6 +149,11 @@ def plot_metric_grid(metric_key, fig_title, file_suffix, exact_data_key=None, ex
 
         axes[i].set_title(f"{index_data['a0_selectivity']:.2f} Selectivity")
         axes[i].tick_params(axis='y', labelrotation=45)
+        # Ensure the mouse-hover coordinate readout always shows a real y value;
+        # the tick label formatter below (labelOnlyBase=True) returns "" for
+        # non-power-of-10 values, which would otherwise make the y coordinate
+        # in the hover tooltip appear blank, e.g. "(x,)" instead of "(x, y)".
+        axes[i].fmt_ydata = lambda y: f"{y:.4g}"
         axes[i].legend(loc='best', fontsize='x-small', handlelength=2, borderpad=0.2, labelspacing=0.2, handletextpad=0.4, framealpha=0.7)
 
         # Values below this threshold are shown on a linear scale so the curves

@@ -74,7 +74,7 @@ if __name__ == "__main__":
     dataset_label = pathlib.Path(dataset_file).stem
     dataset_filter_attribute_range = [i for i in range(32)]
     n_input_vecs = 9990000 #1_000_000 #999994 # 9990000 deep # 60k mnist
-    results_file_name = results_dir / (f"{dataset_label}-{n_input_vecs}-{todays_time}-noneuclidean.json")
+    results_file_name = results_dir / (f"{dataset_label}-{n_input_vecs}-{todays_time}-ablation.json")
     index_param_sets = [
         {
         "dataset_filter_attributes": np.array(dataset_filter_attribute_range, dtype=np.int32),
@@ -389,7 +389,7 @@ if __name__ == "__main__":
             ax.set_ylabel("Latency (μs)")
             ax.set_xlabel("Recall")
         todays_date = datetime.today().strftime('%Y-%m-%d')
-        fig.savefig(f"../../figures/direct_figs/{todays_date}-{index_param_set["log_on"]}-{index_param_set["dataset_file"].split('.', 1)[0]}-{index_param_set["n_input_vecs"]}-recall-latency_a0{index_param_set["a0_selectivity"]}.png")
+        # fig.savefig(f"../../figures/direct_figs/{todays_date}-{index_param_set["log_on"]}-{index_param_set["dataset_file"].split('.', 1)[0]}-{index_param_set["n_input_vecs"]}-recall-latency_a0{index_param_set["a0_selectivity"]}.png")
     print(f"Total script elapsed time: {time.time() - script_start_time:.2f} seconds")
     manager = plt.get_current_fig_manager()
     manager.window.attributes('-zoomed', True)
